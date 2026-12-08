@@ -4,6 +4,9 @@ Tanpa database: semua data disimpan di dict Python (hardcoded) dan hilang
 saat server dimatikan, sesuai ketentuan Tugas 9.
 Komunikasi dengan front-end memakai protokol HTTP, format JSON.
 """
+import hashlib
+import hmac
+import os
 import secrets
 from flask import Flask, jsonify, request
 
@@ -69,10 +72,33 @@ def err(msg, code=400):
     return jsonify({"error": msg}), code
 
 
+SECRET_KEY = os.environ.get("SECRET_KEY", "campus-lost-found-secret").encode()
+
+
+def make_token(uid):
+    nonce = secrets.token_hex(8)
+    payload = f"{uid}.{nonce}"
+    sig = hmac.new(SECRET_KEY, payload.encode(), hashlib.sha256).hexdigest()[:16]
+    return f"{payload}.{sig}"
+
+
+def verify_token(token):
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    uid_str, nonce, sig = parts
+    expected = hmac.new(SECRET_KEY, f"{uid_str}.{nonce}".encode(), hashlib.sha256).hexdigest()[:16]
+    if not hmac.compare_digest(sig, expected):
+        return None
+    return int(uid_str) if uid_str.isdigit() else None
+
+
 def current_user():
     auth = request.headers.get("Authorization", "")
     token = auth.replace("Bearer ", "").strip()
-    uid = TOKENS.get(token)
+    if not token:
+        return None
+    uid = TOKENS.get(token) or verify_token(token)
     return DB["users"].get(uid) if uid else None
 
 
@@ -121,7 +147,7 @@ def login():
     d = request.get_json(silent=True) or {}
     for u in DB["users"].values():
         if u["nim"] == d.get("nim") and u["password"] == d.get("password"):
-            token = secrets.token_hex(16)
+            token = make_token(u["id"])
             TOKENS[token] = u["id"]
             return jsonify({"token": token, "user": public_user(u)})
     return err("NIM atau password salah", 401)
